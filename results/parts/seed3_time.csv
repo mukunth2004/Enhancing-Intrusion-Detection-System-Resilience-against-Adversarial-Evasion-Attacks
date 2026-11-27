@@ -1,0 +1,8 @@
+seed,model,train_s
+3,ST-small,38.95991325000023
+3,AT-small,68.46937577800009
+3,ST-large,39.05382351199978
+3,AT-large,67.51405066000007
+3,PGD-AT-large,273.293695717
+3,Distill-large,82.79435770500004
+3,Squeeze-large,0.0

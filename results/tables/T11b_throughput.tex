@@ -1,0 +1,11 @@
+\begin{tabular}{lllll}
+\toprule
+ & Model-only CPU (pkts/s) & Model-only GPU (pkts/s) & Preprocessing only (pkts/s) & End-to-end CPU, incl. preprocessing (pkts/s) \\
+Batch size &  &  &  &  \\
+\midrule
+1 & 7,692 & 3,024 & 263 & 239 \\
+32 & 69,817 & 68,806 & 6,653 & 5,194 \\
+256 & 253,449 & 822,140 & 72,997 & 57,450 \\
+4096 & 439,547 & 6,922,031 & 460,022 & 222,257 \\
+\bottomrule
+\end{tabular}
