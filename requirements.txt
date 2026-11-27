@@ -1,0 +1,9 @@
+# Run used Python 3.13 and torch 2.14.1 (CUDA build) on a Colab Tesla T4.
+# Other packages were the Colab defaults at run time, so they are not pinned.
+torch>=2.0
+numpy
+pandas
+scipy
+scikit-learn
+lightgbm
+matplotlib
