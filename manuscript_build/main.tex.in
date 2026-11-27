@@ -1,0 +1,631 @@
+\documentclass[fleqn,10pt]{wlscirep}
+\usepackage{float}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{algorithm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{adjustbox}
+\usepackage{jabbrv}
+\newcommand{\CODEURL}{\texttt{[REPOSITORY URL TO BE INSERTED BEFORE SUBMISSION]}}
+%----------------------------------------------------------------------
+\title{Enhancing Intrusion Detection System Resilience Against
+Adversarial Evasion Attacks Using Adversarial Training}
+
+\author[1]{S. Mukunth}
+\author[1,*]{S. Vatchala}
+\author[1]{C. Yogesh}
+
+\affil[1]{School of Computing Science and Engineering,
+Vellore Institute of Technology Chennai, Chennai 600127, India}
+
+\affil[*]{vatchala.s@vit.ac.in}
+
+%----------------------------------------------------------------------
+\begin{abstract}
+Machine-learning intrusion detection systems (IDS) can be evaded by small
+adversarial perturbations of traffic features. We study whether
+single-step FGSM adversarial training with a randomised perturbation budget
+hardens a multilayer-perceptron IDS on the UNSW-NB15 benchmark. All results
+use the full 82,332-flow test set, ten independent seeds, and a
+feasibility-constrained threat model that perturbs only numeric features
+within the observed range. Under white-box PGD-20 at $\varepsilon = 0.3$, a
+standard network falls from @{clean ST-large acc :1}\% clean accuracy to
+@{att ST-large pgd 0.3 acc_all :1}\%, whereas the adversarially trained
+network keeps @{att AT-large pgd 0.3 acc_all :1}\%. FGSM-based training matches
+PGD-based training (difference @{diff AT-large PGD-AT-large pgd 0.3 :1}~pp) at
+@{overhead AT-large :1}$\times$ rather than @{overhead PGD-AT-large :1}$\times$ the
+training cost, and adds no inference cost for an identical architecture. The
+price is lower clean accuracy (@{clean AT-large acc :1}\% vs
+@{clean ST-large acc :1}\%) and a higher false-alarm rate on normal flows
+(@{clean AT-large fpr :1}\% vs @{clean ST-large fpr :1}\%). Robustness is limited
+beyond the training range, and when protocol, service and state fields may be
+altered without bounds the robust network reaches only
+@{att AT-large fgsm 0.3 acc_all legacy :1}\% at $\varepsilon = 0.3$. The claims
+apply to $L_\infty$ attacks on one benchmark dataset.
+\end{abstract}
+
+\begin{document}
+
+\flushbottom
+\maketitle
+\thispagestyle{empty}
+
+%======================================================================
+\section*{Introduction}
+%======================================================================
+
+Machine-learning-based Intrusion Detection Systems (IDS) detect malicious
+network activity from traffic features, but they are vulnerable to
+adversarial examples: inputs modified by small, deliberately chosen
+perturbations that cause misclassification\cite{biggio2013evasion,szegedy2014intriguing,goodfellow2014explaining}.
+For an IDS this means that an attacker may be able to make malicious
+traffic look benign. The Fast Gradient Sign Method
+(FGSM)\cite{goodfellow2014explaining} and its iterative extension, projected
+gradient descent (PGD)\cite{madry2018towards}, are standard tools for
+generating such examples. Defences that have been proposed include adversarial
+training\cite{goodfellow2014explaining,madry2018towards}, defensive
+distillation\cite{papernot2016distillation} and feature
+squeezing\cite{xu2018feature}.
+
+Two aspects of evaluation are decisive for the credibility of a claimed
+defence. First, a defence evaluated only against a weak attack can give a false
+sense of security\cite{athalye2018obfuscated}; single-step adversarial training
+in particular is known to fail through ``catastrophic overfitting'' under some
+training settings, in which accuracy against iterative attacks collapses while
+accuracy against single-step attacks stays high\cite{wong2020fast}. Second, in
+network intrusion detection the attacker's realistic capabilities matter:
+perturbations of protocol fields or derived statistics are not always feasible,
+and threat models that ignore this can mis-state the risk\cite{apruzzese2022modeling}.
+
+This article studies single-step adversarial training with a per-batch
+randomised perturbation budget for a multilayer-perceptron (MLP) IDS on the
+UNSW-NB15 benchmark\cite{moustafa2015unsw}, and evaluates it with these two
+aspects in mind. Our contributions are:
+(1) a controlled comparison in which networks with and without adversarial
+training share the same architecture, optimiser, batch size and number of
+epochs, so that effects of training can be separated from effects of capacity;
+(2) evaluation under a feasibility-constrained threat model (numeric features
+only, perturbations clipped to the observed range) and, for continuity with
+earlier work, an unconstrained model;
+(3) evaluation against white-box FGSM and 20-step PGD, black-box transfer
+attacks, and re-implemented defensive distillation and adaptive feature
+squeezing, with ten independent seeds and a paired test against the strongest
+competing defence;
+(4) an analysis of the costs of adversarial training: clean accuracy,
+false-alarm rate, training time, and inference latency and throughput,
+supplemented by a 100-flow stream simulation with real malicious test flows;
+and (5) a public code release that regenerates every table and figure.
+
+\subsection*{Related work}
+
+Machine-learning IDS have been surveyed extensively\cite{buczak2016survey},
+with tree ensembles such as LightGBM\cite{ke2017lightgbm} and deep
+networks\cite{vinayakumar2019deep} among the common detectors. UNSW-NB15
+was introduced as a more modern benchmark than KDD99\cite{moustafa2015unsw}, and
+its original evaluation reported false-alarm rates alongside accuracy for five
+classifiers\cite{moustafa2016evaluation}. Hybrid designs that combine a neural
+network with a random forest have also been reported for smart-grid
+IDS\cite{kumar2024hybrid}; in this article LightGBM is used only as a
+stand-alone clean-data reference, not as part of a hybrid.
+
+On the attack side, Apruzzese et al.\ analyse which adversarial attacks against
+network IDS are realistic given what an attacker can know and control\cite{apruzzese2022modeling}.
+On the defence side, Awad et al.\ combine several defence strategies for
+DNN-based IDS, including a denoising sparse autoencoder that cleans inputs at
+test time\cite{awad2025enhanced}. A related line of work in cyber-physical
+systems crafts adversarial false data injection attacks against deep-learning
+detectors in smart-grid state estimation. EVADE selects key state variables
+through adversarial saliency so that few variables are perturbed\cite{tian2025evade};
+LESSON targets multi-label locational detectors while staying within physical
+constraints\cite{tian2024lesson}; and ADMM-based attacks aim to reduce the
+attack cost to make such attacks more realistic\cite{tian2025admm}. These works
+motivate our feasibility-constrained threat model, although their domain (state
+estimation) differs from flow-based network IDS and the methods are not directly
+comparable.
+
+Adversarial training\cite{madry2018towards} remains the most widely used empirical
+defence. A trade-off between standard and adversarial accuracy exists in
+general\cite{zhang2019trades}; how large it is depends on the data and the setting.
+Single-step training with random initialisation can approach the robustness of
+multi-step training at lower cost\cite{wong2020fast}, which motivates our
+comparison between FGSM-based and PGD-based training in a tabular IDS setting.
+
+%======================================================================
+\section*{Results}
+%======================================================================
+
+\subsection*{Experimental protocol in brief}
+
+We compare five defences on the UNSW-NB15 official split (details in Methods):
+a standard MLP (ST); the same MLP trained with FGSM adversarial training and a
+randomised budget $\varepsilon \sim \mathcal{U}(0.05, 0.2)$ (FGSM-AT, the
+RobustIDS model); the same MLP trained with 10-step PGD (PGD-AT); defensive
+distillation; and feature squeezing. Unless stated otherwise the network has
+hidden layers $256 \rightarrow 128$, all models are trained with the same
+optimiser, batch size and number of epochs, and the main attacks are white-box,
+20-step PGD and FGSM, evaluated on all 82,332 test flows. Perturbation
+strength $\varepsilon$ is measured in standardised (z-score) feature units. In the
+\emph{constrained} threat model only the @{fact n_num} numeric features
+are perturbed and the result is clipped to the range observed in the training
+data; the categorical protocol, service and state indicators are frozen. In the
+\emph{unconstrained} model all @{fact n_feat} input columns may be perturbed without
+bounds, as in our earlier submission. All tables report mean $\pm$ SD over ten
+independent seeds (seeds 0--9).
+
+\subsection*{Clean performance}
+
+Table~\ref{tab:clean} reports clean performance, and Fig.~\ref{fig:cm} shows
+confusion matrices. LightGBM, used only as a clean-data reference, reaches
+@{csv T1_clean_performance LightGBM~(clean~ref.) Accuracy}\% accuracy. The
+standard MLP reaches @{clean ST-large acc}\% $\pm$ @{clean ST-large acc sd}\%, and the
+FGSM-trained MLP @{clean AT-large acc}\% $\pm$ @{clean AT-large acc sd}\%, a
+reduction of @{cdiff ST-large AT-large :1}~pp. All models exceed the majority-class
+baseline of 55.06\% (the share of attack flows in the test set). The reduction in accuracy comes with a higher
+false-alarm rate on normal flows (@{clean AT-large fpr :1}\% versus
+@{clean ST-large fpr :1}\% for the standard MLP and
+@{csv T1_clean_performance LightGBM~(clean~ref.) False-alarm~rate :1}\% for LightGBM) and a higher attack recall
+(@{clean AT-large rec_att :1}\% versus @{clean ST-large rec_att :1}\%): the adversarially trained
+model is more conservative. Accuracy on the @{fact test_novel} test flows whose exact feature vector never
+occurs in the training split is about 1~pp lower for every model
+(Table~\ref{tab:clean}, last column), a consequence of the
+duplicate flows in the official files (see Methods).
+
+\input{tables/T1}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/fig_confusion_matrices.png}
+\caption{\textbf{Confusion matrices on the clean test set.} LightGBM (single run) and the standard 256-128 MLP (seed 0).}
+\label{fig:cm}
+\end{figure}
+
+\subsection*{Standard training is vulnerable to feasible attacks}
+
+Tables~\ref{tab:fgsm} and~\ref{tab:pgd} and Fig.~\ref{fig:wb} show accuracy
+as a function of $\varepsilon$. Under the constrained threat model the
+standard MLP falls from @{att ST-large fgsm 0 acc_all :1}\% to
+@{att ST-large fgsm 0.3 acc_all :1}\% $\pm$ @{att ST-large fgsm 0.3 acc_all sd :1}\% under FGSM, and
+to @{att ST-large pgd 0.3 acc_all :1}\% $\pm$ @{att ST-large pgd 0.3 acc_all sd :1}\% under PGD-20, at
+$\varepsilon = 0.3$. Under PGD-20 this is below the majority-class baseline of 55.06\%.
+At $\varepsilon = 0.5$ the accuracy is @{att ST-large pgd 0.5 acc_all :1}\%.
+Defensive distillation (@{att Distill-large pgd 0.3 acc_all :1}\% under PGD-20 at
+$\varepsilon = 0.3$) gives only modest protection when the attacker knows the temperature.
+Adaptive feature squeezing, attacked with a straight-through gradient estimator,
+retains @{att Squeeze-large pgd 0.3 acc_all :1}\% at $\varepsilon = 0.3$ but only
+@{att Squeeze-large pgd 0.5 acc_all :1}\% at $\varepsilon = 0.5$.
+
+\input{tables/T2}
+\input{tables/T3}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_whitebox_accuracy.png}
+\caption{\textbf{White-box accuracy versus perturbation strength} (constrained threat model). Mean over 10 seeds with 95\% confidence band; the dotted line is the majority-class baseline.}
+\label{fig:wb}
+\end{figure}
+
+\subsection*{Adversarial training and the strongest competing defence}
+
+The FGSM-trained network keeps @{att AT-large fgsm 0.3 acc_all :1}\% $\pm$ @{att AT-large fgsm 0.3 acc_all sd :1}\%
+under FGSM and @{att AT-large pgd 0.3 acc_all :1}\% $\pm$ @{att AT-large pgd 0.3 acc_all sd :1}\%
+(95\% CI [@{attci AT-large pgd 0.3 lo :1}, @{attci AT-large pgd 0.3 hi :1}]) under PGD-20 at
+$\varepsilon = 0.3$, which lies outside the training range
+$\mathcal{U}(0.05, 0.2)$. The strongest competing defence under PGD at
+$\varepsilon = 0.3$ is PGD-based adversarial training
+(@{att PGD-AT-large pgd 0.3 acc_all :1}\%). The paired comparison across seeds
+(Table~\ref{tab:paired}) shows a difference (FGSM-AT minus PGD-AT) of
+@{t9 pgd 0.3 Mean~diff~(pp)}~pp at $\varepsilon = 0.3$ under PGD
+(95\% CI @{t9 pgd 0.3 95%~CI~of~diff}; paired $t$-test $p = @{t9 pgd 0.3 paired~t~p}$) and
+no detectable difference under FGSM ($p = @{t9 fgsm 0.3 paired~t~p}$). The
+single nominally significant comparison does not survive a Bonferroni correction
+for four tests, and in any case amounts to
+@{diff AT-large PGD-AT-large pgd 0.3 :2}~pp. Within our setting, the
+single-step model is therefore practically indistinguishable from the
+multi-step model at this $\varepsilon$, at @{overhead AT-large :2}$\times$ instead of
+@{overhead PGD-AT-large :2}$\times$ the training time of standard training
+(Table~\ref{tab:cost}). The multi-step model is slightly better beyond the
+training range: at $\varepsilon = 0.5$ the PGD-20 accuracy is
+@{att AT-large pgd 0.5 acc_all :1}\% (FGSM-AT) and @{att PGD-AT-large pgd 0.5 acc_all :1}\%
+(PGD-AT), and at $\varepsilon = 1.0$ it is @{att AT-large pgd 1.0 acc_all :1}\% and
+@{att PGD-AT-large pgd 1.0 acc_all :1}\%. We observed no sign of catastrophic overfitting:
+accuracy against PGD-20 is below but close to accuracy against FGSM, and our
+consistency checks (Methods) raised no flag.
+
+\input{tables/T9}
+
+\subsection*{Controlled ablations}
+
+Table~\ref{tab:ablation} holds the architecture, optimiser, batch size and number
+of epochs fixed and varies only the training procedure, for both network sizes.
+For the $256 \rightarrow 128$ network, adversarial training raises PGD-20
+accuracy at $\varepsilon = 0.3$ from @{att ST-large pgd 0.3 acc_all :1}\% to
+@{att AT-large pgd 0.3 acc_all :1}\%; for the $128 \rightarrow 64$ network, from
+@{att ST-small pgd 0.3 acc_all :1}\% to @{att AT-small pgd 0.3 acc_all :1}\%. The
+improvement is therefore due to the training procedure and not to network
+capacity, and the wider standard network is not more robust than the narrower
+one. Table~\ref{tab:alpha} varies the mixing ratio $\alpha$, the weight of the
+adversarial loss term. A weight of 0.25 gives slightly higher clean accuracy and
+lower PGD-20 accuracy; for $\alpha \geq 0.5$ the PGD-20 accuracies at
+$\varepsilon = 0.3$ lie within a quarter of a percentage point of each
+other (Fig.~\ref{fig:alpha}), which is of the order of the seed-to-seed variation. We
+therefore kept $\alpha = 0.5$.
+
+\input{tables/T6}
+\input{tables/T7}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.6\linewidth]{figures/fig_alpha_ablation.png}
+\caption{\textbf{Mixing-ratio ablation} (first three seeds). Accuracy at $\varepsilon=0.3$ against the weight $\alpha$ of the adversarial loss; $\alpha=0$ is standard training.}
+\label{fig:alpha}
+\end{figure}
+
+\subsection*{Black-box transfer attacks}
+
+A black-box attacker without gradient access can train a substitute model by
+querying the target and transfer adversarial examples from it\cite{papernot2017practical}. We implemented this
+attacker with a different architecture ($192 \rightarrow 96$) trained on the
+labels the target returns for the 25,834 validation flows
+(Tables~\ref{tab:tfgsm} and~\ref{tab:tpgd}, Fig.~\ref{fig:bb}). Transfer
+attacks are weaker than white-box attacks for every model, as expected: the standard
+network keeps @{att ST-large transfer_fgsm 0.3 acc_all :1}\% under transfer FGSM and
+@{att ST-large transfer_pgd 0.3 acc_all :1}\% under transfer PGD at $\varepsilon = 0.3$
+(white-box PGD: @{att ST-large pgd 0.3 acc_all :1}\%), while the adversarially trained
+network keeps @{att AT-large transfer_fgsm 0.3 acc_all :1}\% and
+@{att AT-large transfer_pgd 0.3 acc_all :1}\%. Other black-box attack families, such
+as score-based or decision-based query attacks, were not evaluated.
+
+\input{tables/T4a}
+\input{tables/T4b}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_blackbox_accuracy.png}
+\caption{\textbf{Black-box transfer accuracy versus perturbation strength} (constrained threat model; mean and 95\% band over 10 seeds).}
+\label{fig:bb}
+\end{figure}
+
+\subsection*{Evasion of malicious flows}
+
+When only malicious flows are perturbed, which is the evasion scenario of an
+attacker, Table~\ref{tab:evasion} shows the share of malicious flows that are still
+detected. Under PGD-20 at $\varepsilon = 0.3$ the standard network detects
+@{att ST-large pgd 0.3 det_rate :1}\% of malicious flows, defensive distillation
+@{att Distill-large pgd 0.3 det_rate :1}\%, feature squeezing @{att Squeeze-large pgd 0.3 det_rate :1}\%,
+FGSM-AT @{att AT-large pgd 0.3 det_rate :1}\% and PGD-AT @{att PGD-AT-large pgd 0.3 det_rate :1}\%.
+
+\input{tables/T5}
+
+\subsection*{False alarms and operating point}
+
+A defence that simply flags more flows as malicious would also raise the
+detection rate. To test this we shifted the decision threshold of the standard network
+until its false-alarm rate on clean data equals that of the FGSM-trained network
+(Table~\ref{tab:matched}). On clean data this threshold-matched standard model has
+essentially the same balanced accuracy as the adversarially trained model
+(@{t12 ST-large~(threshold~matched~to~AT~FPR) 0.0 Balanced~acc~(%)}\% versus
+@{t12 AT-large 0.0 Balanced~acc~(%)}\%), so most of the clean-accuracy loss is a
+shift of the operating point; the threshold-free ROC-AUC is nevertheless slightly lower
+(@{t12 AT-large 0.0 ROC-AUC} versus @{t12 ST-large 0.0 ROC-AUC}). Under PGD-20 at
+$\varepsilon = 0.3$ the threshold-matched standard model reaches a balanced accuracy of
+only @{t12 ST-large~(threshold~matched~to~AT~FPR) 0.3 Balanced~acc~(%)}\%, against
+@{t12 AT-large 0.3 Balanced~acc~(%)}\% for the adversarially trained model, and its
+ROC-AUC (@{t12 ST-large 0.3 ROC-AUC}) is below 0.5, whereas that of the adversarially trained
+model is @{t12 AT-large 0.3 ROC-AUC}. The robustness gain is therefore not an artefact of a
+more conservative threshold. The high false-alarm rate itself remains a practical
+cost: about @{clean AT-large fpr :0}\% of normal flows are flagged on clean data. For comparison, the standard
+network and LightGBM flag @{clean ST-large fpr :0}\% and
+@{csv T1_clean_performance LightGBM~(clean~ref.) False-alarm~rate :0}\%, respectively, on this
+official split. We did not tabulate false-alarm rates from the literature because they depend on
+split, features and operating point.
+
+\input{tables/T12}
+
+\subsection*{Unconstrained threat model}
+
+If the attacker may also alter the protocol, service and state indicators and no range
+clipping is applied, robustness is much weaker (Table~\ref{tab:legacy}). At
+$\varepsilon = 0.3$ under FGSM, the FGSM-trained network reaches only
+@{att AT-large fgsm 0.3 acc_all legacy :1}\% $\pm$ @{att AT-large fgsm 0.3 acc_all legacy sd :1}\%,
+the PGD-trained network @{att PGD-AT-large fgsm 0.3 acc_all legacy :1}\% and the standard network
+@{att ST-large fgsm 0.3 acc_all legacy :1}\%, with large variation between seeds. The
+training procedure used constrained perturbations, so the defence protects
+against this class of attacks only. It should therefore be paired with validation of
+categorical fields.
+
+\input{tables/T5b}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_evasion_and_legacy.png}
+\caption{\textbf{Evasion detection rate under PGD-20 (constrained) and accuracy under the unconstrained threat model.}}
+\label{fig:ev}
+\end{figure}
+
+\subsection*{Stream simulation with real malicious flows}
+
+To illustrate operation on a stream we draw random 100-flow sequences from the test
+set. The malicious flows are real malicious test flows perturbed white-box against the model under test ($\varepsilon = 0.3$),
+the normal flows are clean, and the share of malicious flows is 10\%, 30\% (70 normal and 30 malicious flows) or 50\%.
+We draw 1,000 random streams per model and seed, and report exact confusion matrices
+(Table~\ref{tab:cm}). With 30\% malicious flows under PGD-20
+(Table~\ref{tab:sim0p3}), the standard network detects @{sim 0.3 ST-large pgd det_rate :1}\% of the malicious flows
+with @{sim 0.3 ST-large pgd false_alarm :1}\% false alarms and an overall accuracy of
+@{sim 0.3 ST-large pgd acc :1}\%; the FGSM-trained network detects @{sim 0.3 AT-large pgd det_rate :1}\%
+with @{sim 0.3 AT-large pgd false_alarm :1}\% false alarms and an overall accuracy of
+@{sim 0.3 AT-large pgd acc :1}\%. The gain in overall accuracy
+(@{sim 0.3 AT-large pgd acc :1}\% vs @{sim 0.3 ST-large pgd acc :1}\%) is moderate
+because the false alarms offset most of the gain in detection. Streams vary
+considerably (Fig.~\ref{fig:sim}). Records in UNSW-NB15 are flow records; we therefore say
+``flows'' and not ``packets''.
+
+\input{tables/T10_0p3}
+\input{tables/T10c}
+\input{tables/T10_0p1}
+\input{tables/T10_0p5}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_simulation_boxplots.png}
+\caption{\textbf{Distribution over random streams} of detection rate, false-alarm rate and overall accuracy (30\% malicious flows, $\varepsilon=0.3$, 10 seeds $\times$ 1,000 streams).}
+\label{fig:sim}
+\end{figure}
+
+\subsection*{Training cost, latency and throughput}
+
+Adversarial training increases training time (Table~\ref{tab:cost}):
+@{time ST-large :0}~s for standard training against @{time AT-large :0}~s
+(@{overhead AT-large :2}$\times$) for FGSM-AT and @{time PGD-AT-large :0}~s
+(@{overhead PGD-AT-large :2}$\times$) for PGD-AT. Inference cost depends only on the
+architecture: with the same architecture the single-flow latency of the standard
+and adversarially trained networks differs by less than the interquartile range
+(Table~\ref{tab:lat}); at batch size one the cost is dominated by framework
+overhead. The $+8.5\%$ latency overhead that we reported earlier is therefore not
+attributable to adversarial training and has been removed. Table~\ref{tab:thr} reports
+throughput of the $256 \rightarrow 128$ model on one CPU thread of the machine
+described in Methods. End-to-end throughput including preprocessing is
+@{csv T11b_throughput 1 End-to-end~CPU,~incl.~preprocessing~(pkts/s)} flows per second for single
+flows (preprocessing-bound) and @{csv T11b_throughput 4096 End-to-end~CPU,~incl.~preprocessing~(pkts/s)} flows per second
+for batches of 4,096. We make no claim about the number of flows per second of any particular
+enterprise link, because this depends on the deployment.
+
+\input{tables/T8}
+\input{tables/T11a}
+\input{tables/T11b}
+
+%======================================================================
+\section*{Discussion}
+%======================================================================
+
+Within the stated threat model, single-step adversarial training with a randomised budget made an MLP-based IDS
+substantially more robust to white-box and black-box feature-space attacks on UNSW-NB15,
+and matched multi-step adversarial training at about a quarter of its training cost. The
+effect is attributable to the training procedure, as the controlled ablation shows, and adds no inference
+cost for a fixed architecture. We found no evidence of gradient masking
+in the checks we ran: PGD is never weaker than FGSM, black-box transfer is never stronger
+than white-box attacks, and accuracy does not increase with $\varepsilon$. Such checks are
+necessary but not sufficient\cite{athalye2018obfuscated}, and stronger adaptive attack suites were
+not run.
+
+The benefits come at a cost. The adversarially trained model loses
+@{cdiff ST-large AT-large :1}~pp of clean accuracy and raises false alarms on
+normal flows to about @{clean AT-large fpr :0}\%, so it would not be deployable
+without re-calibration of the decision threshold or a second-stage filter. The
+operating-point analysis shows that much of the clean-accuracy loss is a shift of the
+threshold, but the threshold-free ROC-AUC also decreases slightly, in line with the
+general existence of an accuracy--robustness trade-off\cite{zhang2019trades}; our
+measurement is specific to this dataset and model.
+
+The results are limited in several ways. (i) Only one dataset, captured in 2015, was used, and the
+validation split is drawn from the training files, whose accuracy (about 94\%, Methods) is much higher than
+that on the officially distinct test set. (ii) Attacks are $L_\infty$ perturbations in standardised
+feature space. Perturbing derived features (such as rates and counts) independently may produce
+flows that cannot be realised, and the constrained model only approximates feasibility.
+Optimisation-based attacks such as Carlini--Wagner\cite{carlini2017towards}, AutoAttack-style ensembles and
+problem-space attacks\cite{apruzzese2022modeling} were not evaluated, and the only black-box attacker implemented is a
+substitute-model attacker. (iii) Robustness degrades beyond the training range ($\varepsilon \geq 0.5$)
+and is weak against unconstrained perturbations of categorical fields. (iv) The seeds vary initialisation, shuffling and
+attack randomness but not the train/validation split. (v) Official training and test files contain duplicate flows
+(@{fact dup_train_pct}\% of the training rows; @{fact test_overlap_pct}\% of the test flows have an identical
+twin in the training split); we report accuracy on novel flows separately. (vi) The measured latency and throughput
+are for one CPU thread of a shared cloud machine. Randomised
+smoothing\cite{cohen2019certified} and feature-validation layers are directions that might address
+some of these limitations.
+
+%======================================================================
+\section*{Methods}
+%======================================================================
+
+\subsection*{Dataset and preprocessing}
+
+The UNSW-NB15 dataset\cite{moustafa2015unsw} was created by the Cyber Range Lab of the Australian
+Centre for Cyber Security. We use the official partition of @{fact n_train} training and @{fact n_test} test flow
+records (Table~\ref{tab:dataset}). The columns \texttt{id} and \texttt{attack\_cat} are removed (the latter is a
+label leak), which leaves 42 input features: 39 numeric and 3 categorical (\texttt{proto}, \texttt{service},
+\texttt{state}). The official training file contains many exact duplicates
+(@{fact dup_train} of @{fact n_train} rows, @{fact dup_train_pct}\%), and @{fact test_overlap} test flows
+(@{fact test_overlap_pct}\%) have an identical feature vector in the training split. To avoid identical flows
+appearing both in training and validation we hold out 15\% of the \emph{unique} feature vectors,
+stratified by label (random state 0), as a validation split: @{fact n_tr_split} training and
+@{fact n_val} validation rows. Test data are never used for any choice. The numeric features are standardised and the categorical features one-hot
+encoded; both encoders are fitted on the training split only, and categories unseen
+at test time map to an all-zero indicator (``unknown''), which gives @{fact n_feat} input columns
+(@{fact n_num} numeric, @{fact n_onehot} one-hot).
+
+\begin{table}[!ht]
+\centering
+\small
+\caption{\textbf{UNSW-NB15 official partition.}}
+\label{tab:dataset}
+\begin{tabular}{lcc}
+\toprule
+ & \textbf{Training file} & \textbf{Test file} \\
+\midrule
+Flow records & 175,341 & 82,332 \\
+Normal flows & 56,000 & 37,000 \\
+Attack flows & 119,341 & 45,332 \\
+Majority-class accuracy & 68.1\% (attack) & 55.06\% (attack) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection*{Models and training}
+
+All neural networks share one block structure:
+Linear--BatchNorm--ReLU--Dropout(0.3)\cite{srivastava2014dropout}, Linear--BatchNorm--ReLU--Dropout(0.2), Linear.
+The two sizes are $128 \rightarrow 64$ and $256 \rightarrow 128$ hidden units. Every network is trained with
+cross-entropy loss, Adam (learning rate $10^{-3}$), batch size 128 and 15 epochs; the number of epochs was
+chosen from validation curves (Fig.~\ref{fig:pilot}). Seeds 0--9 control initialisation, shuffling and the
+random perturbation budgets. LightGBM\cite{ke2017lightgbm} (learning rate 0.05, up to 500 trees, early
+stopping with patience 30 on the validation split, seed 42) is a clean-data reference only; it is not combined with the
+MLPs, and it cannot be attacked by gradient methods.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/pilot_epochs.png}
+\caption{\textbf{Validation accuracy versus epoch} for standard and FGSM-trained 256-128 networks (seed 0). The dotted line marks the 15 epochs used. Validation flows come from the training files and the accuracy is higher than on the test file.}
+\label{fig:pilot}
+\end{figure}
+
+\subsection*{Attacks and threat models}
+
+For loss $\mathcal{L}$, input $x$, label $y$, budget $\varepsilon$, feature mask $m$ (1 for perturbable columns) and box
+$[\ell, u]$, the projected FGSM example is
+\begin{equation}
+x_{\text{adv}} = \Pi\bigl(x + \varepsilon\, m \odot \operatorname{sign}(\nabla_x \mathcal{L}(f_\theta(x), y))\bigr),
+\end{equation}
+where $\Pi$ clips each perturbed coordinate to $[\ell, u]$ and to the $\varepsilon$-ball around $x$ (a point already outside the box is not moved
+inwards). In the constrained model $m$ marks the @{fact n_num} numeric columns and $[\ell, u]$ are the per-feature
+minimum and maximum observed in the training split; in the unconstrained model $m = 1$ and $[\ell, u] = (-\infty, \infty)$.
+PGD-$k$ starts from a uniform random point in the $\varepsilon$-ball and takes $k$ signed-gradient steps of size $2.5\varepsilon/k$,
+projecting after each step (Algorithms~\ref{alg:fgsm}--\ref{alg:advtrain}). Evaluation uses $k = 20$, training uses $k = 10$. The
+black-box attacker owns only the validation-split features, labels them by querying the target, trains a $192 \rightarrow 96$ substitute for
+10 epochs, and transfers FGSM or PGD-20 examples generated on the substitute.
+
+\begin{algorithm}[!ht]
+\caption{Projected FGSM / PGD attack}
+\label{alg:fgsm}
+\begin{algorithmic}[1]
+\REQUIRE model $f_\theta$, input $x$, label $y$, budget $\varepsilon$, mask $m$, box $[\ell,u]$, steps $k$ ($k{=}1$: FGSM)
+\ENSURE adversarial example $x_{\text{adv}}$
+\STATE $x_{\text{adv}} \leftarrow x$ \quad ($k>1$: add uniform noise in $[-\varepsilon,\varepsilon]$, masked and projected)
+\FOR{$i = 1$ \TO $k$}
+  \STATE $g \leftarrow \nabla_{x_{\text{adv}}}\, \mathcal{L}(f_\theta(x_{\text{adv}}), y)$
+  \STATE $x_{\text{adv}} \leftarrow \Pi\bigl(x_{\text{adv}} + s\, m \odot \operatorname{sign}(g)\bigr)$, \quad $s = \varepsilon$ if $k{=}1$ else $2.5\varepsilon/k$
+\ENDFOR
+\RETURN $x_{\text{adv}}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Adversarial training}
+
+For each mini-batch we sample $\varepsilon \sim \mathcal{U}(0.05, 0.2)$, generate adversarial examples with the model in evaluation mode
+(constrained threat model), and update the parameters on the concatenated clean and adversarial batch with
+\begin{equation}
+\mathcal{L}_{\text{AT}} = (1-\alpha)\, \mathcal{L}\bigl(f_\theta(x), y\bigr) + \alpha\, \mathcal{L}\bigl(f_\theta(x_{\text{adv}}), y\bigr),
+\end{equation}
+so that $\alpha$ is the weight of the adversarial term ($\alpha = 0.5$ unless stated otherwise).
+FGSM-AT uses one step and PGD-AT ten steps (Algorithm~\ref{alg:advtrain}).
+
+\begin{algorithm}[!ht]
+\caption{Adversarial training with a randomised budget}
+\label{alg:advtrain}
+\begin{algorithmic}[1]
+\REQUIRE training set $\mathcal{D}$, network $f_\theta$, weight $\alpha$, steps $k$ ($k{=}1$: FGSM-AT, $k{=}10$: PGD-AT)
+\FOR{each epoch}
+  \FOR{each mini-batch $(x,y) \subset \mathcal{D}$}
+    \STATE sample $\varepsilon \sim \mathcal{U}(0.05, 0.2)$
+    \STATE $x_{\text{adv}} \leftarrow \text{Attack}(f_\theta, x, y, \varepsilon, k)$ \quad (evaluation mode)
+    \STATE update $\theta$ on $\mathcal{L}_{\text{AT}}$ computed on $(x, x_{\text{adv}}; y)$ \quad (training mode)
+  \ENDFOR
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Competing defences}
+
+\emph{Defensive distillation}\cite{papernot2016distillation}: a teacher network is trained at temperature $T = 20$,
+a student of identical architecture is trained on the teacher's soft labels at $T = 20$ and deployed with logits divided by $T$; the
+attacker knows $T$ and attacks the deployed model. \emph{Feature squeezing}\cite{xu2018feature}: numeric features are quantised to $b$ bits within the
+training range at inference; $b \in \{3,4,5,6,8\}$ is the smallest depth whose clean validation accuracy is within one percentage point of the unsqueezed
+model. The attack is adaptive: the quantiser is differentiated with a straight-through estimator. Both competitors use the standard 256-128 network and the
+training budget of the other models.
+
+\subsection*{Stream simulation}
+
+A stream consists of 100 distinct test flows drawn at random without replacement: $n_{\text{mal}} \in \{10, 30, 50\}$ malicious and the remainder normal flows.
+Malicious flows are perturbed white-box against the model under test ($\varepsilon = 0.3$, FGSM or PGD-20, constrained); normal flows are clean.
+Per-flow outcomes are computed once per model and seed, and 1,000 random streams per model and seed are drawn from them. Confusion matrices are exact counts.
+
+\subsection*{Latency, throughput and hardware}
+
+Training and attacks ran on a Colab Tesla T4 GPU. Inference timing ran on one CPU thread (Intel Xeon CPU at 2.00~GHz, one thread; PyTorch 2.14.1 and Python 3.13.16, as recorded in the run metadata). Models were
+timed in round-robin order to cancel slow drift of the shared machine, and we report medians and interquartile ranges. End-to-end timings include standardisation and encoding of raw records with the
+fitted transformers.
+
+\subsection*{Statistics and consistency checks}
+
+We report mean $\pm$ SD (with $n - 1$ denominator) over ten seeds, 95\% confidence intervals from the $t$-distribution (clipped to 0--100\%), and, for the comparison with the
+strongest competing defence (selected as the best mean accuracy under PGD-20 at $\varepsilon = 0.3$), paired $t$-tests, Wilcoxon signed-rank tests and Cohen's $d_z$.
+Our consistency checks are: PGD-20 accuracy is not higher than FGSM accuracy (tolerance 1~pp), transfer-attack accuracy is not lower than white-box accuracy, and white-box PGD accuracy is non-increasing in
+$\varepsilon$; no check raised a flag for any model.
+
+%======================================================================
+\section*{Acknowledgements}
+%======================================================================
+
+The authors thank the School of Computing Science and Engineering at
+Vellore Institute of Technology Chennai for providing computational
+resources. They also acknowledge the creators of the UNSW-NB15 dataset.
+
+%======================================================================
+\section*{Author Contributions}
+%======================================================================
+
+S.M.\ developed the model architecture, implemented the adversarial
+training pipeline, conducted all experiments, and drafted the
+manuscript. S.V.\ conceived the research direction, supervised the
+project, and revised the manuscript. C.Y.\ contributed to methodology
+design and critical review of the manuscript. All authors reviewed and
+approved the final manuscript.
+
+%======================================================================
+\section*{Competing Interests}
+%======================================================================
+
+The authors declare no competing interests.
+
+%======================================================================
+\section*{Funding}
+%======================================================================
+
+This research received no external funding. The authors declare that no
+specific grant from any funding agency in the public, commercial, or
+not-for-profit sectors was received for this work.
+
+%======================================================================
+\section*{Data Availability}
+%======================================================================
+
+The UNSW-NB15 dataset used in this study is publicly available from
+the Australian Centre for Cyber Security (ACCS) at the University of
+New South Wales Canberra at
+\url{https://research.unsw.edu.au/projects/unsw-nb15-dataset}.
+All per-seed results, tables and figures reported here are included in the code repository.
+
+%======================================================================
+\section*{Code Availability}
+%======================================================================
+
+The code that trains all models, runs all attacks and simulations, and regenerates every table and figure of
+this article is publicly available at \CODEURL.
+
+%======================================================================
+\bibliography{references}
+%======================================================================
+
+\end{document}
